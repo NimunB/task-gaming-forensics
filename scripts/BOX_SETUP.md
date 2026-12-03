@@ -16,13 +16,13 @@ Pins follow vendor/Probing-Safety-Behaviours/requirements.txt where they matter 
 python3 -m venv .venv && source .venv/bin/activate
 pip install --upgrade pip
 pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
-pip install transformers==4.57.6 accelerate==1.14.0 scikit-learn==1.9.0 numpy==1.26.4 pandas \
+pip install transformers==5.2.0 accelerate==1.14.0 scikit-learn==1.9.0 numpy==1.26.4 pandas \
             einops==0.7.0 jaxtyping==0.2.38 PyYAML==6.0.3 python-dotenv==1.2.2 anthropic==0.116.0 \
             matplotlib==3.11.0 tqdm==4.68.4 pytest==8.3.4
 pip install -e vendor/Probing-Safety-Behaviours
 ```
 Not installed on purpose: bitsandbytes (bf16, no quantisation), datasets/fastapi/uvicorn/plotly/circuitsvis (thesis extras not used here).
-If `transformers==4.57.6` does not know `Qwen3_5ForConditionalGeneration`, the fix is a newer transformers; ask before changing the pin.
+`transformers==5.2.0` is the first release that can load `Qwen/Qwen3.5-9B`; the thesis pin (4.57.6) cannot (see `experiments/sanity_checks.md`, entry 4).
 
 ## 3. Model weights (download — approve first)
 ```bash
