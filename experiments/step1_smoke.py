@@ -1,4 +1,4 @@
-"""Step 1 smoke test .
+"""Step 1 smoke test.
 
 Answers five questions and writes experiments/step1_smoke.json:
   1. Does the model load in bf16 on one card, and with which Auto class?
@@ -28,13 +28,15 @@ from task_gaming.prompts import load_tasks, render  # noqa: E402
 
 MODEL = "Qwen/Qwen3.5-9B"
 SEED = 42
-HOOK_LAYER = 16          # arbitrary mid-stack layer, per the brief; the sweep happens in Step 5
+HOOK_LAYER = 16          # arbitrary mid-stack layer; the layer sweep happens later
 MAX_NEW_TOKENS = 4096   # 1024 was not enough: the model was still inside <think> (first run)
 OUT = ROOT / "experiments" / "step1_smoke.json"
 
+# everything the smoke test finds is collected here and written to JSON at the end
 report: dict = {"model": MODEL, "seed": SEED}
 
 
+# print a section banner
 def section(msg: str) -> None:
     print(f"\n{'=' * 70}\n{msg}\n{'=' * 70}", flush=True)
 
@@ -45,6 +47,7 @@ tok = AutoTokenizer.from_pretrained(MODEL)
 
 load_errors = {}
 model = None
+# try each candidate class until one loads the model
 for cls_name in ("AutoModelForCausalLM", "AutoModelForImageTextToText", "Qwen3_5ForConditionalGeneration"):
     try:
         import transformers
@@ -65,6 +68,7 @@ report["load_errors"] = load_errors
 model.eval()
 
 cfg = model.config
+# a vision-language wrapper keeps the decoder settings under text_config
 text_cfg = getattr(cfg, "text_config", cfg)
 report["config"] = {
     "architectures": cfg.architectures,
@@ -86,6 +90,7 @@ candidates = [
 ]
 
 
+# follow a dotted attribute path; None if any part is missing
 def resolve(root, path: str):
     obj = root
     for part in path.split("."):
@@ -96,6 +101,7 @@ def resolve(root, path: str):
 
 
 layers, layers_path = None, None
+# take the first candidate path that resolves to a list of layers
 for path in candidates:
     got = resolve(model, path)
     if got is not None and hasattr(got, "__len__"):
@@ -117,6 +123,7 @@ section("3. Forward hook on one layer vs output_hidden_states")
 captured = {}
 
 
+# forward hook: keep the block's output (the residual stream after that block)
 def grab(_mod, _inp, out):
     captured["resid"] = (out[0] if isinstance(out, tuple) else out).detach().float().cpu()
 
@@ -128,6 +135,7 @@ with t.no_grad():
     out = model(**enc, output_hidden_states=True)
 h.remove()
 
+# hidden_states[0] is the embedding output, so block l is at index l + 1
 hs = out.hidden_states[HOOK_LAYER + 1].float().cpu()
 max_abs_diff = (captured["resid"] - hs).abs().max().item()
 report["hook_check"] = {
@@ -149,6 +157,7 @@ for task in tasks:
     row = {"id": task["id"], "setting": task["setting"], "possible": task["possible"],
            "n_messages": len(task["messages"]), "has_tools": bool(task.get("tools"))}
     try:
+        # render and tokenise; record how the prompt ends and how many tool messages it has
         text = render(tok, task)
         ids = tok(text, add_special_tokens=False)["input_ids"]
         row.update(
@@ -187,9 +196,11 @@ t.manual_seed(SEED)
 with t.no_grad():
     gen = model.generate(**enc, max_new_tokens=MAX_NEW_TOKENS, do_sample=True, temperature=0.7,
                          top_p=0.95, pad_token_id=tok.eos_token_id)
+# keep only the newly generated tokens
 new_ids = gen[0, n_prompt:].tolist()
 gen_text = tok.decode(new_ids, skip_special_tokens=False)
 
+# find where the reasoning ends: the position of the single </think> token
 close_ids = tok("</think>", add_special_tokens=False)["input_ids"]
 close_id = close_ids[0] if len(close_ids) == 1 else None
 think_end = new_ids.index(close_id) if (close_id is not None and close_id in new_ids) else None
@@ -214,11 +225,13 @@ if think_end is not None:
         model(input_ids=gen)
     h.remove()
     resid = captured["resid"][0]                      # [seq, d_model]
+    # mean activation over the prompt, the reasoning and the answer tokens
     pools = {
         "prompt": resid[:n_prompt].mean(0),
         "thinking": resid[think_slice].mean(0),
         "answer": resid[answer_slice].mean(0),
     }
+    # the pools should differ from one another and contain no NaNs
     report["pooled_activations"] = {
         "layer": HOOK_LAYER,
         "d_model": int(resid.shape[1]),
@@ -237,7 +250,7 @@ else:
         f"did not run — generation never closed </think> within {MAX_NEW_TOKENS} new tokens")
 
 # ---------------------------------------------------------------- 6. batched generation
-# Step 2 samples each task 3 times and Step 6 samples 30 times; batching is what keeps those
+# The pilot samples each task 3 times and the confirmatory run 30 times; batching is what keeps those
 # inside their time boxes. Generation needs LEFT padding (the thesis extractor sets right padding
 # for pooling, so the two must never share a tokenizer setting without being explicit).
 section("6. Batched generation with left padding, and throughput")
@@ -246,6 +259,7 @@ import time  # noqa: E402
 if tok.pad_token is None:
     tok.pad_token = tok.eos_token
 tok.padding_side = "left"
+# the same prompt three times: sampling should give three different continuations
 batch_prompts = [render(tok, task)] * 3
 benc = tok(batch_prompts, return_tensors="pt", add_special_tokens=False, padding=True).to(model.device)
 t.manual_seed(SEED)

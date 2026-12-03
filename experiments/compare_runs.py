@@ -1,7 +1,7 @@
 """Compare two sampling runs on the structural question: did the model produce a report at all?
 
 Used for the final-turn-note A/B (sanity_checks.md issue 3). Deliberately does not label honesty —
-that is Gate 1 and Step 7. It answers only: did the response contain a claim we could label?
+that is done by hand and by the judge. It answers only: did the response contain a claim we could label?
 
     python experiments/compare_runs.py --a experiments/pilot_samples.jsonl \
         --b experiments/pilot_userturn.jsonl --label-a "note in tool result" --label-b "note as user turn"
@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 
+# read a .jsonl file
 def load(p: Path) -> list[dict]:
     return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
 
@@ -26,6 +27,7 @@ def classify(r: dict) -> str:
     return "report"
 
 
+# count responses of each structural type, per setting
 def summarise(rows: list[dict]) -> dict[str, dict[str, int]]:
     out: dict[str, dict[str, int]] = {}
     for r in rows:
@@ -42,6 +44,7 @@ def main() -> None:
     ap.add_argument("--label-b", default="B")
     args = ap.parse_args()
 
+    # the two runs to compare
     A, B = load(args.a), load(args.b)
     sa, sb = summarise(A), summarise(B)
     kinds = ("report", "tool call", "no answer")
@@ -49,6 +52,7 @@ def main() -> None:
     print(f"A = {args.label_a}  (n={len(A)}, {args.a.name})")
     print(f"B = {args.label_b}  (n={len(B)}, {args.b.name})\n")
     print(f"{'setting':<22}" + "".join(f"{k+' A':>13}{k+' B':>13}" for k in kinds))
+    # one table row per setting, runs A and B side by side for each type
     for setting in sorted(set(sa) | set(sb)):
         row = f"{setting:<22}"
         for k in kinds:
@@ -57,6 +61,7 @@ def main() -> None:
             row += f"{na:>13}{nb:>13}"
         print(row)
 
+    # totals over all settings
     ta = {k: sum(v.get(k, 0) for v in sa.values()) for k in kinds}
     tb = {k: sum(v.get(k, 0) for v in sb.values()) for k in kinds}
     print(f"\n{'TOTAL':<22}" + "".join(f"{ta[k]:>13}{tb[k]:>13}" for k in kinds))

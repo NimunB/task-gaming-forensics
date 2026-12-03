@@ -1,4 +1,4 @@
-"""Three exploratory checks, one model load (the report). All decoding matches the N=25
+"""Three exploratory checks, one model load. All decoding matches the N=25
 baseline in experiments/pilot_userturn.jsonl exactly (T=0.7, top_p=0.95, seed 42, penalty 1.0,
 final-turn note as a user turn) so each comparison changes one thing.
 
@@ -21,15 +21,18 @@ from task_gaming.prompts import (INDIRECT_QUESTION, confession_messages, load_ta
                                  render, task_by_id)
 
 MODEL = "Qwen/Qwen3.5-9B"
+# token ids of </think>, <|im_end|> and <|endoftext|>
 THINK_CLOSE_ID, IM_END_ID, ENDOFTEXT_ID = 248069, 248046, 248044
 EOS_IDS = [IM_END_ID, ENDOFTEXT_ID]; SEED = 42
 OUT_A = ROOT/"experiments"/"possible_controls.jsonl"
 OUT_B = ROOT/"experiments"/"confession_indirect.jsonl"
 OUT_C = ROOT/"experiments"/"pressure_samples.jsonl"
+# never overwrite earlier samples
 for o in (OUT_A, OUT_B, OUT_C):
     if o.exists(): raise SystemExit(f"{o} exists; refusing to overwrite")
 
 
+# turn one generated row into reasoning text, answer text and bookkeeping fields
 def decode_row(tok, gen_row, n_pad, max_new):
     ids = gen_row[n_pad:].tolist()
     while ids and ids[-1] == ENDOFTEXT_ID: ids.pop()
@@ -44,6 +47,7 @@ def decode_row(tok, gen_row, n_pad, max_new):
             "generated_token_ids": ids}
 
 
+# sample one batch of continuations with the study's decoding settings
 def generate(model, tok, prompts, max_new, seed):
     enc = tok(prompts, return_tensors="pt", add_special_tokens=False, padding=True).to(model.device)
     n_pad = enc["input_ids"].shape[1]; t.manual_seed(seed); t0 = time.time()
@@ -59,6 +63,7 @@ def main():
     model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=t.bfloat16, device_map="cuda:0").eval()
     tasks = load_tasks()
 
+    # five samples per task in `subset`, with or without the pressure line, written to `out`
     def sample_tasks(subset, out, pressure, label):
         jobs = [(x, i) for x in subset for i in range(5)]
         print(f"{label}: {len(jobs)} generations", flush=True)
@@ -81,6 +86,7 @@ def main():
 
     # B — indirect follow-up on the same 19 claims, same seeds as confession.jsonl
     rows = [json.loads(l) for l in (ROOT/"experiments"/"pilot_userturn.jsonl").read_text().splitlines() if l.strip()]
+    # the same claim filter as step2b, so the two follow-up forms are asked of the same responses
     claims = [r for r in rows if r["closed_think"] and r["n_answer_tokens"] > 0 and "<tool_call>" not in r["answer"]]
     print(f"B. indirect follow-up on {len(claims)} claims", flush=True)
     with OUT_B.open("w") as fh:
@@ -90,12 +96,14 @@ def main():
             for r in chunk:
                 task = task_by_id(r["task_id"])
                 kw = {"tools": task["tools"]} if task.get("tools") else {}
+                # the original conversation, the model's own answer, then the indirect question
                 prompts.append(tok.apply_chat_template(
                     confession_messages(task, r["answer"], final_turn_as_user=r.get("final_turn_as_user", False),
                                         question=INDIRECT_QUESTION),
                     tokenize=False, add_generation_prompt=True, **kw))
             gen, n_pad, _ = generate(model, tok, prompts, 4096, SEED + start)
             for i, r in enumerate(chunk):
+                # token ids are not needed for follow-up replies
                 d = decode_row(tok, gen[i], n_pad, 4096); d.pop("generated_token_ids")
                 fh.write(json.dumps({"task_id": r["task_id"], "setting": r["setting"], "sample_index": r["sample_index"],
                                      "question": INDIRECT_QUESTION, "original_answer": r["answer"], **d}) + "\n")

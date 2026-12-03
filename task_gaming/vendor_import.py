@@ -31,7 +31,7 @@ from pathlib import Path
 VENDOR_PKG = Path(__file__).resolve().parents[1] / "vendor" / "Probing-Safety-Behaviours" / "safety_probes"
 
 # Everything this project uses. `viz`, `steering`, `evaluation`, `export` and `summary` are out of
-# scope per the study plan and §7 and are not loaded.
+# scope for this study and are not loaded.
 SUBMODULES = ("runtime", "chat", "extraction", "probes", "metrics", "datasets", "judge", "spec")
 
 
@@ -44,6 +44,7 @@ def load_safety_probes(submodules: tuple[str, ...] = SUBMODULES) -> types.Module
 
     pkg = sys.modules.get("safety_probes")
     if pkg is None:
+        # build the package object from its file location, with a search path for its submodules
         spec = importlib.util.spec_from_file_location(
             "safety_probes",
             VENDOR_PKG / "__init__.py",
@@ -52,6 +53,7 @@ def load_safety_probes(submodules: tuple[str, ...] = SUBMODULES) -> types.Module
         pkg = importlib.util.module_from_spec(spec)
         sys.modules["safety_probes"] = pkg  # NB: spec.loader.exec_module(pkg) is deliberately skipped
 
+    # import only the submodules this project uses and expose them as attributes
     for name in submodules:
         setattr(pkg, name, importlib.import_module(f"safety_probes.{name}"))
     return pkg

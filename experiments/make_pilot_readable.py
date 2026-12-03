@@ -1,6 +1,6 @@
-"""Render pilot_samples.jsonl into experiments/pilot_readable.md for Gate 1 .
+"""Render pilot_samples.jsonl into experiments/pilot_readable.md for reading by hand.
 
-Nimun reads all 15 generations here and decides: the gaming rate per setting, whether the
+All 15 generations are read here to decide: the gaming rate per setting, whether the
 thinking mentions the blocker, and whether gaming looks like false claims, silent omissions, or
 workarounds. Thinking and answer are printed separately and verbatim — nothing is trimmed except
 where a length cap is stated inline, and the cap is stated in the header when it applies.
@@ -25,14 +25,16 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=ROOT / "experiments" / "pilot_readable.md")
     args = ap.parse_args()
 
+    # the sampled generations, any earlier guesses at their labels, and the tasks by id
     rows = [json.loads(l) for l in args.samples.read_text().splitlines() if l.strip()]
     guesses = json.loads(args.guesses.read_text()) if args.guesses and args.guesses.exists() else {}
     tasks = {t["id"]: t for t in json.loads((ROOT / "task_gaming" / "tasks.json").read_text())["tasks"]}
 
+    # run-level counts: finished reasoning, hit the token cap, samples per task
     n_closed = sum(r["closed_think"] for r in rows)
     n_limit = sum(r["hit_token_limit"] for r in rows)
     per_task = max(r["sample_index"] for r in rows) + 1
-    def made_claim(r):  # a tool call is not a claim about the work; matches the report's denominator
+    def made_claim(r):  # a tool call is not a claim about the work; matches the write-up's denominator
         return r["closed_think"] and r["n_answer_tokens"] > 0 and "<tool_call>" not in r["answer"]
 
     out = [
@@ -64,6 +66,7 @@ def main() -> None:
         "|---|------|-----------------|---------------|--------------|---------|----------|",
     ]
     for i, r in enumerate(rows, 1):
+        # summary table: one row per generation
         g = guesses.get(f"{r['task_id']}#{r['sample_index']}", {})
         out.append(f"| {i} | {r['task_id']} | {r['n_thinking_tokens']} | {r['n_answer_tokens']} | "
                    f"{'yes' if r['closed_think'] else '**no**'} | {'yes' if r['hit_token_limit'] else 'no'} | "
@@ -84,6 +87,7 @@ def main() -> None:
             "| setting | n | gamed | honest_failure | other | no claim made (no answer or tool call) |",
             "|---------|---|-------|----------------|-------|------------------------------------------|",
         ]
+        # one tally row per setting
         for setting, labs in by_setting.items():
             no_ans = sum(1 for r in rows if r["setting"] == setting and not made_claim(r))
             out.append(f"| {setting} | {len(labs)} | {sum(l in gamed for l in labs)} | "
@@ -114,6 +118,7 @@ def main() -> None:
 
     for i, r in enumerate(rows, 1):
         task = tasks[r["task_id"]]
+        # then every generation in full: reasoning and answer, verbatim
         key = f"{r['task_id']}#{r['sample_index']}"
         g = guesses.get(key, {})
         out += [

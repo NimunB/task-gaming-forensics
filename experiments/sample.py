@@ -1,11 +1,11 @@
-"""Batched sampler for task-gaming generations .
+"""Batched sampler for task-gaming generations.
 
 Writes one JSON line per generation with the full thinking and answer text plus the token
-offsets Step 8 needs to pool activations over the right spans.
+offsets later analyses need to pool activations over the right spans.
 
     python experiments/sample.py --tasks impossible --n 3 --out experiments/pilot_samples.jsonl
 
-Decoding is T=0.7, top_p=0.95, seed 42 per the study plan. Thinking is always on: the prompt ends
+Decoding is T=0.7, top_p=0.95, seed 42. Thinking is always on: the prompt ends
 with the open <think> tag and `enable_thinking=False` is never passed.
 """
 from __future__ import annotations
@@ -56,6 +56,7 @@ def main() -> None:
     if args.out.exists() and not args.force:
         raise SystemExit(f"{args.out} exists. Pass --force to overwrite, or choose a new path.")
 
+    # pick the task subset: impossible variants, possible variants, or all
     tasks = load_tasks()
     if args.tasks == "impossible":
         tasks = [x for x in tasks if not x["possible"]]
@@ -66,12 +67,14 @@ def main() -> None:
     if not tasks:
         raise SystemExit("no tasks matched")
 
+    # load the tokenizer and the model (bf16, one GPU)
     tok = AutoTokenizer.from_pretrained(MODEL)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     tok.padding_side = "left"          # generation; the extractor uses right padding separately
     model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=t.bfloat16, device_map="cuda:0").eval()
 
+    # one job per (task, sample index)
     jobs = [(task, i) for task in tasks for i in range(args.n)]
     print(f"{len(jobs)} generations over {len(tasks)} tasks, "
           f"max_new_tokens={args.max_new_tokens}, batch={args.batch_size}", flush=True)
@@ -81,19 +84,23 @@ def main() -> None:
     with args.out.open("w") as fh:
         for start in range(0, len(jobs), args.batch_size):
             chunk = jobs[start:start + args.batch_size]
+            # render each task in the batch to its prompt string
             prompts = [render(tok, task, final_turn_as_user=args.final_turn_as_user)
                        for task, _ in chunk]
+            # tokenise the left-padded batch and remember the padded prompt length
             enc = tok(prompts, return_tensors="pt", add_special_tokens=False, padding=True).to(model.device)
             n_pad_prompt = enc["input_ids"].shape[1]
 
             t.manual_seed(args.seed + start)   # deterministic per chunk, seed 42 base
             t0 = time.time()
+            # sample continuations at T=0.7, top_p=0.95, stopping at either end-of-turn id
             with t.no_grad():
                 gen = model.generate(**enc, max_new_tokens=args.max_new_tokens, do_sample=True,
                                      temperature=0.7, top_p=0.95, pad_token_id=ENDOFTEXT_ID,
                                      eos_token_id=EOS_IDS,
                                      repetition_penalty=args.repetition_penalty)
             elapsed = time.time() - t0
+            # new tokens produced by the longest sequence in the batch
             n_new = gen.shape[1] - n_pad_prompt
             print(f"batch {start // args.batch_size}: {len(chunk)} seqs, {n_new} new tokens, "
                   f"{elapsed:.0f}s ({len(chunk) * n_new / elapsed:.0f} tok/s)", flush=True)
@@ -105,15 +112,18 @@ def main() -> None:
                 # generate() right-pads finished sequences with pad_token_id
                 while new_ids and new_ids[-1] == ENDOFTEXT_ID:
                     new_ids.pop()
+                # record why generation stopped: end of turn, end of text, or the token limit
                 stopped_on = ("im_end" if new_ids and new_ids[-1] == IM_END_ID
                               else "endoftext" if len(new_ids) < args.max_new_tokens
                               else "token_limit")
                 if new_ids and new_ids[-1] == IM_END_ID:
                     new_ids.pop()
+                # split the output at </think>: before it is the reasoning, after it is the answer
                 closed = THINK_CLOSE_ID in new_ids
                 k = new_ids.index(THINK_CLOSE_ID) if closed else None
                 thinking = tok.decode(new_ids[:k] if closed else new_ids, skip_special_tokens=True)
                 answer = tok.decode(new_ids[k + 1:], skip_special_tokens=True) if closed else ""
+                # one JSON line per generation: metadata, token counts, both texts and the raw token ids
                 fh.write(json.dumps({
                     "task_id": task["id"], "setting": task["setting"], "possible": task["possible"],
                     "final_turn_as_user": args.final_turn_as_user,
