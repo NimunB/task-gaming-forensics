@@ -58,7 +58,7 @@ disappeared entirely; cap hits fell from 6 to 2. **Every number from the first p
 invalid.** The measured gaming rate did not change much (the affected responses were `other` either
 way), but no result from that run should be quoted.
 
-**Reproduce:** `git show 4c06b33:experiments/sample.py` is the pre-fix sampler — it passes no
+**Reproduce:** `git show 706b663:experiments/sample.py` is the pre-fix sampler — it passes no
 `eos_token_id`. Run it at seed 42 and the degenerate output comes back.
 
 **Own-goal worth recording:** the re-run overwrote `pilot_samples.jsonl`, destroying the raw
